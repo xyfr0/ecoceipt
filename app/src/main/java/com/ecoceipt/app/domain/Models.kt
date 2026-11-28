@@ -8,7 +8,7 @@ enum class ReceiptType { SALE, PURCHASE }
 
 data class ReceiptItem(
     val name: String = "", val quantity: Int = 0, val unitPrice: Long = 0,
-    val needsReview: Boolean = true
+    val needsReview: Boolean = true, val unit: String = "pcs"
 ) {
     val subtotal: Long get() = quantity.toLong() * unitPrice
     val valid: Boolean get() = name.isNotBlank() && name.length <= 120 &&
@@ -27,7 +27,7 @@ data class Receipt(
 data class Product(
     val id: String = "", val name: String = "", val stock: Int? = null,
     val leadTimeDays: Int? = null, val safetyStock: Int? = null,
-    val revision: Long = 0
+    val revision: Long = 0, val unit: String = "pcs", val stockBaselineAt: Long? = null
 ) {
     val complete: Boolean get() = stock != null && leadTimeDays != null && safetyStock != null
     val missing: String get() = listOfNotNull(
@@ -35,6 +35,41 @@ data class Product(
         if (leadTimeDays == null) "lama barang datang" else null,
         if (safetyStock == null) "stok cadangan" else null
     ).joinToString(", ")
+}
+
+enum class StockUnit(val label: String) {
+    PCS("pcs"), KG("kg"), GRAM("g"), LITER("liter"), ML("ml"),
+    LEMBAR("lembar"), PACK("pack"), DUS("dus"), BOTOL("botol");
+
+    companion object {
+        /** Returns null if units are unrelated or a whole-unit conversion is impossible. */
+        fun convert(quantity: Long, from: String, to: String): Long? = when {
+            from == to -> quantity
+            from == KG.label && to == GRAM.label -> quantity * 1_000L
+            from == LITER.label && to == ML.label -> quantity * 1_000L
+            from == GRAM.label && to == KG.label && quantity % 1_000L == 0L -> quantity / 1_000L
+            from == ML.label && to == LITER.label && quantity % 1_000L == 0L -> quantity / 1_000L
+            else -> null
+        }
+
+        fun preciseUnit(current: String, units: List<Pair<String, Int>>): String = when {
+            current == KG.label && units.any { it.first == GRAM.label && it.second % 1_000 != 0 } -> GRAM.label
+            current == LITER.label && units.any { it.first == ML.label && it.second % 1_000 != 0 } -> ML.label
+            else -> current
+        }
+
+        fun normalize(value: String?): String = when (value?.trim()?.lowercase(Locale.ROOT)) {
+            "kg", "kilogram" -> KG.label
+            "g", "gr", "gram" -> GRAM.label
+            "l", "lt", "ltr", "liter" -> LITER.label
+            "ml", "mililiter" -> ML.label
+            "lembar", "lbr" -> LEMBAR.label
+            "pack", "pak", "bungkus" -> PACK.label
+            "dus", "box", "kotak" -> DUS.label
+            "botol", "btl" -> BOTOL.label
+            else -> PCS.label
+        }
+    }
 }
 
 fun productId(name: String): String = MessageDigest.getInstance("SHA-256")

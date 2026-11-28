@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.time.LocalDate
+import java.net.UnknownHostException
 import java.util.UUID
 
 enum class Screen { LOGIN, REGISTER, HOME, SCAN, PROCESSING, FAILURE, REVIEW, HISTORY, ANALYSIS, STOCK, RECOMMENDATIONS, PRODUCT, INCOMPLETE, ACCOUNT }
@@ -45,6 +46,7 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
     private var repository: EcoceiptRepository? = null
     private var observer: Job? = null
     private var scanJob: Job? = null
+    private var lastScanUris: List<Uri> = emptyList()
     private val scanner = ReceiptScanner(application)
     val cloudConfigured get() = FirebaseApp.getApps(getApplication()).isNotEmpty()
     private val auth get() = FirebaseAuth.getInstance()
@@ -107,15 +109,10 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
     }
     fun dismissGuestImport() { _state.update { it.copy(pendingGuestImport = false) } }
     fun importGuestData() = action {
-        val cloud = repository ?: return@action
+        val cloud = repository as? FirestoreRepository ?: error("Masuk ke akun email untuk mengimpor data tamu.")
         val local = LocalRepository(getApplication())
         local.load()
-        local.products.value.forEach { product ->
-            if (state.value.products.none { it.id == product.id }) {
-                cloud.saveProduct(product.copy(revision = 0))
-            }
-        }
-        local.receipts.value.forEach { receipt -> cloud.saveReceipt(receipt) }
+        cloud.importGuestData(local.products.value, local.receipts.value)
         local.clear()
         _state.update { it.copy(pendingGuestImport = false, message = "Data tamu berhasil diimpor ke akun.") }
     }
@@ -203,6 +200,13 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
         }
     }
     private fun userMessage(error: Exception): String = when (error) {
+        is com.google.firebase.firestore.FirebaseFirestoreException ->
+            if (error.message?.contains("firestore.googleapis.com", ignoreCase = true) == true &&
+                error.message?.contains("disabled", ignoreCase = true) == true)
+                "Cloud Firestore belum aktif. Buat database Firestore pada proyek Firebase, lalu coba impor lagi. Data tamu tetap aman di perangkat."
+            else if (error.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED)
+                "Akses Firestore ditolak. Periksa aturan keamanan database untuk akun ini. Data tamu tetap aman di perangkat."
+            else error.message ?: "Penyimpanan Firestore gagal. Coba lagi."
         is com.google.firebase.FirebaseNetworkException -> "Tidak dapat terhubung. Periksa koneksi internet dan coba lagi."
         is com.google.firebase.FirebaseTooManyRequestsException -> "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
         is com.google.firebase.auth.FirebaseAuthException -> when (error.errorCode) {
@@ -216,6 +220,19 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
         else -> error.message ?: "Proses gagal. Coba lagi."
     }
     fun scan(uri: Uri) = scanBatch(listOf(uri))
+
+    fun retryScan() {
+        if (state.value.busy) return
+        val images = lastScanUris.ifEmpty { state.value.image?.let { listOf(Uri.parse(it)) }.orEmpty() }
+        if (images.isNotEmpty()) scanBatch(images)
+    }
+
+    private fun scanFailureMessage(error: Exception): String {
+        val causes = generateSequence(error as Throwable?) { it.cause }
+        return if (causes.any { it is UnknownHostException })
+            "Emulator tidak dapat mengakses internet (DNS). Periksa koneksi emulator, lalu tekan Coba Ekstraksi Lagi. Teks OCR masih bisa diperiksa lewat Isi Manual."
+        else error.message ?: "Nota gagal diproses. Coba lagi atau isi manual."
+    }
 
     fun scanBatch(uris: List<Uri>) {
         if (state.value.busy || uris.isEmpty()) return
@@ -232,14 +249,16 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
                 )
             }
             try {
-                val localUris = uris.map { scanner.cacheImage(it) }
+                lastScanUris = uris.map { scanner.cacheImage(it) }
+                val localUris = lastScanUris.flatMap { scanner.splitStackedReceipts(it) }
                 saved["image"] = localUris.first().toString()
-                _state.update { it.copy(image = localUris.first().toString()) }
+                _state.update { it.copy(image = localUris.first().toString(),
+                    batchProgress = if (localUris.size > 1) 1 to localUris.size else null) }
                 for ((index, uri) in localUris.withIndex()) {
                     _state.update {
                         it.copy(
                             image = uri.toString(), rawText = "", scanStep = 0,
-                            batchProgress = if (uris.size > 1) (index + 1) to uris.size else null
+                            batchProgress = if (localUris.size > 1) (index + 1) to localUris.size else null
                         )
                     }
                     var raw = ""
@@ -248,25 +267,28 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
                         saved["rawText"] = raw
                         _state.update { it.copy(rawText = raw, scanStep = 1) }
                         check(scanner.aiAvailable) { "Teks sudah terbaca, tetapi layanan AI belum tersedia. Gunakan Isi Manual untuk memeriksa teks dan melengkapi item." }
-                        val items = withTimeout(90_000) { scanner.format(raw, uri) }
+                        val recognized = withTimeout(90_000) { scanner.format(raw, uri) }
                         _state.update { it.copy(scanStep = 2) }
-                        entries += DraftEntry(newDraft().copy(items = items), uri.toString(), raw)
+                        recognized.forEach { receipt ->
+                            entries += DraftEntry(newDraft().copy(items = receipt.items,
+                                date = receipt.date?.takeIf { !it.isAfter(LocalDate.now()) } ?: LocalDate.now()),
+                                uri.toString(), raw)
+                        }
                     } catch (e: TimeoutCancellationException) {
                         val msg = "AI terlalu lama merespons. Coba lagi atau isi manual."
-                        if (uris.size == 1) { singleFailure = raw to msg; break }
+                        if (localUris.size == 1) { singleFailure = raw to msg; break }
                         entries += DraftEntry(newDraft(), uri.toString(), raw, msg)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        val msg = e.message ?: "Nota gagal diproses."
-                        if (uris.size == 1) { singleFailure = raw to msg; break }
+                        val msg = scanFailureMessage(e)
+                        if (localUris.size == 1) { singleFailure = raw to msg; break }
                         entries += DraftEntry(newDraft(), uri.toString(), raw, msg)
                     }
                 }
                 if (singleFailure != null) {
                     _state.update { it.copy(screen = Screen.FAILURE, rawText = singleFailure.first, scanError = singleFailure.second, batchProgress = null) }
                 } else if (entries.isNotEmpty()) {
-                    val first = entries.first()
                     setDraftList(entries, 0)
                     _state.update { it.copy(screen = Screen.REVIEW, batchProgress = null) }
                 }
@@ -274,7 +296,7 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(screen = Screen.FAILURE, rawText = "",
-                    scanError = e.message ?: "Foto nota tidak dapat dibuka. Pilih ulang dari galeri.") }
+                    scanError = scanFailureMessage(e)) }
             } finally {
                 _state.update { it.copy(busy = false, batchProgress = null) }
             }
@@ -388,7 +410,7 @@ class EcoceiptViewModel(application: Application, private val saved: SavedStateH
     fun recordPurchase(product: Product, quantity: Int, price: Long, date: LocalDate, id: String, onSaved: () -> Unit) = action {
         require(!date.isAfter(LocalDate.now())) { "Tanggal pembelian tidak boleh di masa depan." }
         val receipt = Receipt(id, date, ReceiptType.PURCHASE,
-            listOf(ReceiptItem(product.name, quantity, price, false)), System.currentTimeMillis())
+            listOf(ReceiptItem(product.name, quantity, price, false, product.unit)), System.currentTimeMillis())
         requireNotNull(repository).saveReceipt(receipt)
         onSaved(); notify("Pembelian dicatat. Stok yang sudah diisi diperbarui otomatis.")
     }

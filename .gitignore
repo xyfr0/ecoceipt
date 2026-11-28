@@ -8,3 +8,5 @@ app/google-services.json
 *.jks
 *.keystore
 *.part
+foto-nota-tes/*
+!foto-nota-tes/README.md

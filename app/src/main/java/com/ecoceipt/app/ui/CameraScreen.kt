@@ -61,7 +61,10 @@ import com.ecoceipt.app.R
     var permissionRequested by rememberSaveable { mutableStateOf(false) }
     var batchMode by remember { mutableStateOf(false) }
     val queuedUris = remember { mutableStateListOf<Uri>() }
-    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+        permissionRequested = true
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
@@ -73,7 +76,6 @@ import com.ecoceipt.app.R
     LaunchedEffect(Unit) {
         if (openGallery) gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         else if (!granted) {
-            permissionRequested = true
             requestPermission.launch(Manifest.permission.CAMERA)
         }
     }
@@ -111,16 +113,14 @@ import com.ecoceipt.app.R
                     color = Color.White, fontSize = 19.sp, lineHeight = 25.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(36.dp))
                 if (!granted) {
-                    Action("Beri Izin Akses") {
-                        val activity = context as? Activity
-                        if (permissionRequested && activity != null &&
-                            !activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                    val activity = context as? Activity
+                    val openSettings = permissionRequested && activity != null &&
+                        !activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+                    Action(if (openSettings) "Buka Pengaturan Izin" else "Beri Izin Akses") {
+                        if (openSettings) {
                             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.parse("package:${context.packageName}")))
-                        } else {
-                            permissionRequested = true
-                            requestPermission.launch(Manifest.permission.CAMERA)
-                        }
+                        } else requestPermission.launch(Manifest.permission.CAMERA)
                     }
                     Spacer(Modifier.height(12.dp))
                 }
@@ -162,12 +162,12 @@ import com.ecoceipt.app.R
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = {
                 gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }, enabled = granted && !busy && !taking, modifier = Modifier.weight(1f).heightIn(min = 100.dp)) {
+            }, enabled = !busy && !taking, modifier = Modifier.weight(1f).heightIn(min = 100.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(painterResource(R.drawable.ic_camera_gallery), null, Modifier.size(36.dp),
-                        tint = if (granted && !busy && !taking) Color.White else Muted)
-                    Label("Galeri", 12, if (granted && !busy && !taking) Color.White else Muted, true)
+                        tint = if (!busy && !taking) Color.White else Muted)
+                    Label("Galeri", 12, if (!busy && !taking) Color.White else Muted, true)
                 }
             }
             Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,

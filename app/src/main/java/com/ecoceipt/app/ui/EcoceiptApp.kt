@@ -287,18 +287,25 @@ import java.util.Locale
 }
 
 @Composable private fun FailureScreen(s: UiState, vm: EcoceiptViewModel) {
+    val networkFailure = s.scanError?.contains("DNS", ignoreCase = true) == true
     s.scanError?.let { Panel { Label(it, 13, Danger) } }
     Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(96.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) { Label("!", 44, DarkTeal, true) }
-        Label(if (s.rawText.isBlank()) "Teks nota tidak terbaca" else "Penataan nota belum berhasil", 20, bold = true)
-        Label("Coba ambil foto lagi, atau isi transaksi secara manual.", 14, Muted)
+        Label(when {
+            networkFailure -> "AI belum dapat dihubungi"
+            s.rawText.isBlank() -> "Teks nota tidak terbaca"
+            else -> "Penataan nota belum berhasil"
+        }, 20, bold = true)
+        Label(if (networkFailure) "Foto sudah terbaca. Periksa jaringan emulator, atau isi hasilnya secara manual."
+            else "Coba ambil foto lagi, atau isi transaksi secara manual.", 14, Muted)
     }
     if (s.rawText.isNotBlank()) Panel { Label("Teks hasil OCR", bold = true); Label(s.rawText, 12, Muted) }
-    Panel {
+    if (!networkFailure) Panel {
         Label("Tips agar nota terbaca", 13, bold = true)
         Label("\u2022 Foto di tempat yang terang\n\u2022 Pastikan nota rata dan tidak terlipat\n\u2022 Hindari bayangan dan gambar buram", 12, Muted)
     }
+    if (s.image != null) Action("Coba Ekstraksi Lagi", secondary = true, onClick = vm::retryScan)
     Action("Ambil Foto Ulang") { vm.navigate(Screen.SCAN) }
     Action("Pilih dari Galeri", secondary = true, onClick = vm::chooseGallery)
     Action("Isi Manual", secondary = true, onClick = vm::manual)
@@ -350,7 +357,7 @@ import java.util.Locale
         if (s.draft.items.isEmpty()) Label("Belum ada barang. Tambahkan item untuk melanjutkan.", 12, Muted)
         s.draft.items.forEachIndexed { index, item ->
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Top) {
-                Label(item.name.ifBlank { "Belum terbaca" }, 11,
+                Label("${item.name.ifBlank { "Belum terbaca" }} (${item.unit})", 11,
                     if (item.name.isBlank()) Danger else Ink, true, Modifier.weight(1f))
                 Label(item.quantity.takeIf { it > 0 }?.toString() ?: "—", 11, Ink,
                     modifier = Modifier.width(38.dp))
@@ -393,14 +400,19 @@ import java.util.Locale
     var name by remember { mutableStateOf(item.name) }
     var qty by remember { mutableStateOf(item.quantity.takeIf { it > 0 }?.toString() ?: "") }
     var price by remember { mutableStateOf(item.unitPrice.takeIf { it >= 0 }?.toString() ?: "") }
-    val value = ReceiptItem(name.trim(), qty.toIntOrNull() ?: 0, price.toLongOrNull() ?: -1, false)
+    var unit by remember { mutableStateOf(item.unit) }
+    val value = ReceiptItem(name.trim(), qty.toIntOrNull() ?: 0, price.toLongOrNull() ?: -1, false, unit)
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color.White) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Label("Ubah Item", 20, bold = true)
             Input("Nama barang", name, { name = it }, error = if (name.isBlank() || name.length > 120) "Isi nama barang (maksimal 120 karakter)." else null)
+            Label("Satuan barang", 12, Muted)
+            StockUnit.entries.chunked(3).forEach { row ->
+                Filters(row.map { it.label }, unit) { unit = it }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) { Input("Jumlah", qty, { qty = it }, true, error = numberError(qty, 1, 1_000_000)) }
-                Box(Modifier.weight(1f)) { Input("Harga satuan (Rp)", price, { price = it }, true, error = numberError(price, 0, 1_000_000_000)) }
+                Box(Modifier.weight(1f)) { Input("Jumlah ($unit)", qty, { qty = it }, true, error = numberError(qty, 1, 1_000_000)) }
+                Box(Modifier.weight(1f)) { Input("Harga per $unit (Rp)", price, { price = it }, true, error = numberError(price, 0, 1_000_000_000)) }
             }
             Panel(color = Mint) { KeyValue("Subtotal (otomatis)", if (value.valid) rupiah(value.subtotal) else "\u2014", DarkTeal) }
             Action("Simpan Perubahan", value.valid) { onSave(value) }

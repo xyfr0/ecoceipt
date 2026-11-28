@@ -6,12 +6,13 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.ceil
 
-data class ProductSales(val id: String, val name: String, val quantity: Long, val revenue: Long)
+data class ProductSales(val id: String, val name: String, val quantity: Long, val revenue: Long, val unit: String = "pcs")
 data class DaySales(val date: LocalDate, val revenue: Long, val quantity: Long)
 data class SalesSummary(
     val revenue: Long, val transactions: Int, val averageDailyQuantity: Double,
     val revenueChange: Double?, val transactionChange: Double?, val quantityChange: Double?,
-    val bestSellers: List<ProductSales>, val trend: List<DaySales>
+    val bestSellers: List<ProductSales>, val trend: List<DaySales>,
+    val quantityUnit: String? = "pcs"
 )
 
 object SalesAnalysis {
@@ -33,9 +34,12 @@ object SalesAnalysis {
             else (now - before) * 100.0 / before
         val quantity = current.sumOf { r -> r.items.sumOf { it.quantity.toLong() } }
         val previousQuantity = previous.sumOf { r -> r.items.sumOf { it.quantity.toLong() } }
-        val products = current.flatMap { it.items }.groupBy { it.productId }.map { (id, items) ->
-            ProductSales(id, items.first().name, items.sumOf { it.quantity.toLong() }, items.sumOf { it.subtotal })
-        }.sortedByDescending { it.quantity }
+        val units = (current + previous).flatMap { it.items }.map { it.unit }.distinct()
+        val quantityUnit = units.singleOrNull() ?: if (units.isEmpty()) "pcs" else null
+        val products = current.flatMap { it.items }.groupBy { it.productId to it.unit }.map { (key, items) ->
+            ProductSales(key.first, items.first().name, items.sumOf { it.quantity.toLong() },
+                items.sumOf { it.subtotal }, key.second)
+        }.sortedByDescending { it.revenue }
         val chartStart = maxOf(from, today.minusDays(6))
         val trend = (0..ChronoUnit.DAYS.between(chartStart, today)).map { offset ->
             val date = chartStart.plusDays(offset)
@@ -44,13 +48,15 @@ object SalesAnalysis {
         }
         return SalesSummary(current.sumOf { it.total }, current.size, quantity.toDouble() / days,
             change(current.sumOf { it.total }, previous.sumOf { it.total }),
-            change(current.size.toLong(), previous.size.toLong()), change(quantity, previousQuantity), products, trend)
+            change(current.size.toLong(), previous.size.toLong()),
+            if (quantityUnit == null) null else change(quantity, previousQuantity), products, trend, quantityUnit)
     }
 }
 
 data class StockRecommendation(
     val product: Product, val dailySales: List<Long>, val averageDailySales: Double,
-    val reorderPoint: Long?, val suggestedPurchase: Long?, val hasSalesHistory: Boolean
+    val reorderPoint: Long?, val suggestedPurchase: Long?, val hasSalesHistory: Boolean,
+    val unitMismatch: Boolean = false
 ) {
     val needsRestock: Boolean get() = reorderPoint != null && product.stock != null && product.stock <= reorderPoint
     val nearRestock: Boolean get() = reorderPoint != null && product.stock != null &&
@@ -58,6 +64,7 @@ data class StockRecommendation(
         product.stock <= maxOf(ceil(reorderPoint * 1.25).toLong(), reorderPoint + 2)
     val status: String get() = when {
         !product.complete -> "Data belum lengkap"
+        unitMismatch -> "Satuan nota berbeda"
         !hasSalesHistory -> "Belum ada penjualan"
         needsRestock -> "Segera restock"
         nearRestock -> "Mendekati batas"
@@ -65,14 +72,31 @@ data class StockRecommendation(
     }
 }
 
+enum class RecommendationFilter(val label: String) {
+    ALL("Semua"), RESTOCK("Perlu Restock"), NEAR("Mendekati Batas"), SUFFICIENT("Cukup");
+
+    fun matches(recommendation: StockRecommendation): Boolean = when (this) {
+        ALL -> true
+        RESTOCK -> recommendation.needsRestock
+        NEAR -> recommendation.nearRestock
+        SUFFICIENT -> recommendation.reorderPoint != null &&
+            !recommendation.needsRestock && !recommendation.nearRestock
+    }
+}
+
 object StockRecommender {
     fun calculate(product: Product, receipts: List<Receipt>, today: LocalDate = LocalDate.now()): StockRecommendation {
         val sales = receipts.filter { it.type == ReceiptType.SALE && it.date in today.minusDays(6)..today }
+        val unitMismatch = sales.flatMap { it.items }.any { it.productId == product.id &&
+            StockUnit.convert(it.quantity.toLong(), it.unit, product.unit) == null }
         val daily = (6L downTo 0L).map { offset -> sales.filter { it.date == today.minusDays(offset) }
-            .flatMap { it.items }.filter { it.productId == product.id }.sumOf { it.quantity.toLong() } }
+            .flatMap { it.items }.filter { it.productId == product.id }.sumOf {
+                StockUnit.convert(it.quantity.toLong(), it.unit, product.unit) ?: 0L
+            } }
         val average = daily.sum() / 7.0
         val hasSales = daily.sum() > 0
-        if (!product.complete || !hasSales) return StockRecommendation(product, daily, average, null, null, hasSales)
+        if (!product.complete || !hasSales || unitMismatch)
+            return StockRecommendation(product, daily, average, null, null, hasSales, unitMismatch)
         val rop = ceil(average * requireNotNull(product.leadTimeDays) + requireNotNull(product.safetyStock)).toLong()
         val target = ceil(average * (product.leadTimeDays + 7) + product.safetyStock).toLong()
         val buy = if (requireNotNull(product.stock) <= rop) (target - product.stock).coerceAtLeast(0) else 0

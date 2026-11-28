@@ -115,6 +115,25 @@ class FirestoreRepository(db: FirebaseFirestore, uid: String) : EcoceiptReposito
         }
         awaitClose { listener.remove() }
     }
+    /** Guest products already contain the effects of their receipts. Copy both snapshots as-is. */
+    suspend fun importGuestData(guestProducts: List<Product>, guestReceipts: List<Receipt>) {
+        guestProducts.forEach(Inventory::validateProduct)
+        guestReceipts.forEach(Inventory::validate)
+        guestProducts.forEach { product ->
+            val ref = productCollection.document(product.id)
+            firestore.runTransaction { tx ->
+                if (!tx.get(ref).exists()) tx.set(ref, productMap(product.copy(revision = product.revision.coerceAtLeast(1))))
+                Unit
+            }.await()
+        }
+        guestReceipts.forEach { receipt ->
+            val ref = receiptCollection.document(receipt.id)
+            firestore.runTransaction { tx ->
+                if (!tx.get(ref).exists()) tx.set(ref, receiptMap(receipt))
+                Unit
+            }.await()
+        }
+    }
     override suspend fun saveProduct(product: Product) {
         Inventory.validateProduct(product)
         val ref = productCollection.document(product.id)
@@ -146,10 +165,7 @@ class FirestoreRepository(db: FirebaseFirestore, uid: String) : EcoceiptReposito
                 }
                 val updated = Inventory.apply(receipt, existing)
                 updated.forEach { tx.set(productCollection.document(it.id), productMap(it)) }
-                tx.set(ref, mapOf("id" to receipt.id, "date" to receipt.date.toString(), "type" to receipt.type.name,
-                    "createdAt" to receipt.createdAt, "items" to receipt.items.map {
-                        mapOf("name" to it.name, "quantity" to it.quantity, "unitPrice" to it.unitPrice, "needsReview" to false)
-                    }))
+                tx.set(ref, receiptMap(receipt))
             }
             Unit
         }.await()
@@ -170,5 +186,13 @@ class FirestoreRepository(db: FirebaseFirestore, uid: String) : EcoceiptReposito
         }.await()
     }
     private fun productMap(p: Product): Map<String, Any?> = mapOf("id" to p.id, "name" to p.name,
-        "stock" to p.stock, "leadTimeDays" to p.leadTimeDays, "safetyStock" to p.safetyStock, "revision" to p.revision)
+        "stock" to p.stock, "leadTimeDays" to p.leadTimeDays, "safetyStock" to p.safetyStock,
+        "revision" to p.revision, "unit" to p.unit, "stockBaselineAt" to p.stockBaselineAt)
+    private fun receiptMap(receipt: Receipt): Map<String, Any?> = mapOf(
+        "id" to receipt.id, "date" to receipt.date.toString(), "type" to receipt.type.name,
+        "createdAt" to receipt.createdAt, "items" to receipt.items.map {
+            mapOf("name" to it.name, "quantity" to it.quantity, "unitPrice" to it.unitPrice,
+                "needsReview" to false, "unit" to it.unit)
+        }
+    )
 }

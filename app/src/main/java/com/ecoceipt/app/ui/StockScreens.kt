@@ -19,13 +19,19 @@ import java.util.UUID
 @Composable fun StockScreen(s: UiState, vm: EcoceiptViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("Semua") }
+    var draftFilter by remember { mutableStateOf(filter) }
+    var showFilters by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Product?>(null) }
     var form by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Product?>(null) }
-    SearchField(query, { query = it }, "Cari nama produk")
-    Panel {
-        Label("Kelengkapan data", 12, Muted, true)
-        Filters(listOf("Semua", "Lengkap", "Belum Lengkap"), filter) { filter = it }
+    FilterSearchField(query, { query = it }, "Cari nama produk", filter != "Semua") {
+        draftFilter = filter; showFilters = true
+    }
+    if (showFilters) FilterSheet(onDismiss = { showFilters = false },
+        onReset = { draftFilter = "Semua" },
+        onApply = { filter = draftFilter; showFilters = false }) {
+        Label("Kelengkapan data", bold = true)
+        Filters(listOf("Semua", "Lengkap", "Belum Lengkap"), draftFilter) { draftFilter = it }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Label("Daftar produk", bold = true); Link("+ Tambah Produk", { editing = null; form = true })
@@ -44,13 +50,13 @@ import java.util.UUID
             }
             if (!product.complete) Badge("Data belum lengkap")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Label("Stok ${product.stock?.let { "$it pcs" } ?: "—"}", 12, Muted)
+                Label("Stok ${product.stock?.let { "$it ${product.unit}" } ?: "-"}", 12, Muted)
                 Label("Lead time ${product.leadTimeDays?.let { "$it hari" } ?: "—"}", 12, Muted)
-                Label("Cadangan ${product.safetyStock?.let { "$it pcs" } ?: "—"}", 12, Muted)
+                Label("Cadangan ${product.safetyStock?.let { "$it ${product.unit}" } ?: "-"}", 12, Muted)
             }
         }
     }
-    if (form) ProductSheet(editing, s.busy, { form = false }) { product -> vm.saveProduct(product) { form = false } }
+    if (form) ProductSheet(editing, s.receipts, s.busy, { form = false }) { product -> vm.saveProduct(product) { form = false } }
     deleting?.let { product ->
         AlertDialog(onDismissRequest = { if (!s.busy) deleting = null },
             title = { Text("Hapus produk?") },
@@ -63,12 +69,22 @@ import java.util.UUID
 }
 
 @Composable fun RecommendationsScreen(s: UiState, vm: EcoceiptViewModel) {
-    var filter by rememberSaveable { mutableStateOf("Semua") }
+    var filter by rememberSaveable { mutableStateOf(RecommendationFilter.ALL) }
+    var draftFilter by remember { mutableStateOf(filter) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showFilters by remember { mutableStateOf(false) }
     var explanation by remember { mutableStateOf(false) }
     val recommendations = s.recommendations
-    Panel {
-        Label("Status stok", 12, Muted, true)
-        Filters(listOf("Semua", "Perlu Restock", "Cukup"), filter) { filter = it }
+    FilterSearchField(query, { query = it }, "Cari rekomendasi produk", filter != RecommendationFilter.ALL) {
+        draftFilter = filter; showFilters = true
+    }
+    if (showFilters) FilterSheet(onDismiss = { showFilters = false },
+        onReset = { draftFilter = RecommendationFilter.ALL },
+        onApply = { filter = draftFilter; showFilters = false }) {
+        Label("Status stok", bold = true)
+        Filters(RecommendationFilter.entries.map { it.label }, draftFilter.label) { label ->
+            draftFilter = RecommendationFilter.entries.first { it.label == label }
+        }
     }
     val missing = s.products.count { !it.complete }
     if (missing > 0) Panel(Modifier.clickable { vm.navigate(Screen.INCOMPLETE) }) {
@@ -81,8 +97,30 @@ import java.util.UUID
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Label("Rekomendasi", bold = true); Link("ⓘ Batas pesan ulang?", { explanation = true })
     }
-    val shown = recommendations.filter { filter == "Semua" || if (filter == "Perlu Restock") it.needsRestock else it.reorderPoint != null && !it.needsRestock }
-    if (shown.isEmpty()) Empty("Belum ada rekomendasi", "Lengkapi data stok dan catat penjualan agar kebutuhan barang dapat dihitung.", com.ecoceipt.app.R.drawable.ic_recommendations)
+    val shown = recommendations.filter { r ->
+        r.product.name.contains(query.trim(), ignoreCase = true) &&
+            filter.matches(r)
+    }
+    if (shown.isEmpty()) {
+        val searching = query.isNotBlank() || filter != RecommendationFilter.ALL
+        Empty(
+            when {
+                s.products.isEmpty() -> "Belum ada produk"
+                searching -> "Produk tidak ditemukan"
+                else -> "Belum ada rekomendasi"
+            },
+            when {
+                s.products.isEmpty() -> "Tambahkan produk di halaman Stok untuk mulai melihat rekomendasi."
+                searching -> "Tidak ada produk yang cocok dengan pencarian atau status ini. Coba ubah filter."
+                else -> "Lengkapi stok dan catat penjualan agar kebutuhan barang dapat dihitung."
+            },
+            com.ecoceipt.app.R.drawable.ic_recommendations
+        ) {
+            if (searching) Link("Reset pencarian dan filter", {
+                query = ""; filter = RecommendationFilter.ALL
+            })
+        }
+    }
     shown.forEach { r ->
         Panel(Modifier.clickable { if (r.product.complete) vm.selectProduct(r.product.id) else vm.navigate(Screen.INCOMPLETE) }) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -101,12 +139,13 @@ import java.util.UUID
                     modifier = Modifier.background(badgeBg, Round).padding(horizontal = 8.dp, vertical = 4.dp))
             }
             if (!r.product.complete) Label("Belum ada: ${r.product.missing}", 12, Muted)
+            else if (r.unitMismatch) Label("Satuan nota tidak bisa dihitung sebagai ${r.product.unit}. Gunakan g atau ml bila diperlukan, atau periksa satuannya.", 12, Danger)
             else if (!r.hasSalesHistory) Label("Belum ada penjualan 7 hari terakhir. Rekomendasi belum dihitung.", 12, Muted)
             else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Label("Stok ${r.product.stock} pcs", 12, Muted)
-                    Label("Batas ${r.reorderPoint} pcs", 12, Muted)
-                    Label("Beli ${r.suggestedPurchase} pcs", 12, Muted)
+                    Label("Stok ${r.product.stock} ${r.product.unit}", 12, Muted)
+                    Label("Batas ${r.reorderPoint} ${r.product.unit}", 12, Muted)
+                    Label("Beli ${r.suggestedPurchase} ${r.product.unit}", 12, Muted)
                 }
                 val ratio = (requireNotNull(r.product.stock).toFloat() / requireNotNull(r.reorderPoint).coerceAtLeast(1)).coerceIn(0f, 1f)
                 Box(Modifier.fillMaxWidth().height(6.dp).background(LightGray, Round)) {
@@ -129,22 +168,23 @@ import java.util.UUID
     val r = s.recommendations.find { it.product.id == product.id } ?: return
     var purchase by remember { mutableStateOf(false) }
     Badge(r.status, r.needsRestock)
+    if (r.unitMismatch) Panel { Label("Satuan nota tidak dapat dikonversi ke ${product.unit}. Gunakan g atau ml untuk jumlah pecahan, atau periksa satuannya.", 12, Danger) }
     Panel {
         Label("Penjualan 7 hari terakhir", 13, bold = true)
         Bars(r.dailySales)
-        Label("Rata-rata ${decimal(r.averageDailySales)} pcs per hari", 12, Muted)
+        Label("Rata-rata ${decimal(r.averageDailySales)} ${product.unit} per hari", 12, Muted)
     }
     Panel {
         Label("Rincian batas pesan ulang", 13, bold = true)
-        KeyValue("Terjual per hari", "${decimal(r.averageDailySales)} pcs")
+        KeyValue("Terjual per hari", "${decimal(r.averageDailySales)} ${product.unit}")
         KeyValue("Lama barang datang", "${product.leadTimeDays ?: "—"} hari")
-        KeyValue("Stok cadangan", "${product.safetyStock ?: "—"} pcs")
+        KeyValue("Stok cadangan", "${product.safetyStock ?: "-"} ${product.unit}")
         HorizontalDivider()
-        KeyValue("Batas pesan ulang", r.reorderPoint?.let { "$it pcs" } ?: "Belum dihitung", DarkTeal)
-        KeyValue("Stok saat ini", product.stock?.let { "$it pcs" } ?: "Belum diisi", if (r.needsRestock) Danger else Ink)
+        KeyValue("Batas pesan ulang", r.reorderPoint?.let { "$it ${product.unit}" } ?: "Belum dihitung", DarkTeal)
+        KeyValue("Stok saat ini", product.stock?.let { "$it ${product.unit}" } ?: "Belum diisi", if (r.needsRestock) Danger else Ink)
     }
     Panel {
-        KeyValue("Saran pengadaan", r.suggestedPurchase?.let { "$it pcs" } ?: "Belum dihitung")
+        KeyValue("Saran pengadaan", r.suggestedPurchase?.let { "$it ${product.unit}" } ?: "Belum dihitung")
         Label("Target stok: kebutuhan selama lead time + 7 hari, ditambah stok cadangan, dikurangi stok tersedia. Dibulatkan ke atas.", 12, Muted)
     }
     Action("Catat Pembelian") { purchase = true }
@@ -160,7 +200,7 @@ import java.util.UUID
     val missing = s.products.filter { !it.complete }
     if (missing.isEmpty()) Empty("Data sudah lengkap", "Kembali ke rekomendasi untuk melihat hasil perhitungan.")
     missing.forEach { p -> Panel(Modifier.clickable { editing = p }) { Label(p.name, 15, bold = true); Label("Belum ada: ${p.missing}", 12, Muted); Link("Lengkapi", { editing = p }) } }
-    editing?.let { p -> ProductSheet(p, s.busy, { editing = null }) { vm.saveProduct(it) { editing = null } } }
+    editing?.let { p -> ProductSheet(p, s.receipts, s.busy, { editing = null }) { vm.saveProduct(it) { editing = null } } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -179,21 +219,90 @@ import java.util.UUID
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ProductSheet(product: Product?, busy: Boolean, close: () -> Unit, save: (Product) -> Unit) {
+@Composable private fun ProductSheet(product: Product?, receipts: List<Receipt>, busy: Boolean, close: () -> Unit, save: (Product) -> Unit) {
     var name by remember { mutableStateOf(product?.name ?: "") }
     var stock by remember { mutableStateOf(product?.stock?.toString() ?: "") }
     var lead by remember { mutableStateOf(product?.leadTimeDays?.toString() ?: "") }
     var safety by remember { mutableStateOf(product?.safetyStock?.toString() ?: "") }
-    val p = Product(product?.id ?: productId(name), name.trim(), stock.toIntOrNull(), lead.toIntOrNull(), safety.toIntOrNull(), product?.revision ?: 0)
-    val valid = name.isNotBlank() && listOf(stock, lead, safety).all { it.isBlank() || it.toIntOrNull() != null } && runCatching { Inventory.validateProduct(p) }.isSuccess
+    var unit by remember { mutableStateOf(product?.unit ?: StockUnit.PCS.label) }
+    var stockEdited by remember(product?.id) { mutableStateOf(false) }
+    var unitNotice by remember { mutableStateOf<String?>(null) }
+    var useOpeningStock by remember(product?.id) { mutableStateOf(false) }
+    val canChooseStockBasis = product != null
+    val hasHistory = product != null && receipts.any { receipt ->
+        receipt.items.any { it.productId == product.id }
+    }
+    fun selectUnit(next: String) {
+        if (next == unit) return
+        val nextStock = stock.toLongOrNull()?.let { StockUnit.convert(it, unit, next) }
+        val nextSafety = safety.toLongOrNull()?.let { StockUnit.convert(it, unit, next) }
+        val compatible = StockUnit.convert(0, unit, next) != null
+        if (compatible && ((stock.isNotBlank() && nextStock !in 0..1_000_000_000L) ||
+                (safety.isNotBlank() && nextSafety !in 0..1_000_000_000L))) {
+            unitNotice = "Jumlah tidak dapat dinyatakan dalam $next sebagai bilangan bulat. Gunakan g atau ml."
+            return
+        }
+        if (compatible) {
+            if (stock.isNotBlank()) stock = nextStock.toString()
+            if (safety.isNotBlank()) safety = nextSafety.toString()
+            unitNotice = "Jumlah stok dan cadangan dikonversi otomatis ke $next."
+        } else {
+            stock = ""
+            safety = ""
+            unitNotice = "Konversi dari $unit ke $next memerlukan ukuran per barang. Isi ulang stok dan cadangan."
+        }
+        unit = next
+    }
+    val openingResult = if (canChooseStockBasis && useOpeningStock && stock.toIntOrNull() != null)
+        runCatching { Inventory.stockAfterHistory(stock.toInt(), requireNotNull(product).id, unit, receipts) }
+    else null
+    val currentStock = if (canChooseStockBasis && useOpeningStock) openingResult?.getOrNull() else stock.toIntOrNull()
+    val baselineAt = when {
+        currentStock == null || (canChooseStockBasis && useOpeningStock) -> null
+        product?.stock == null || stockEdited -> System.currentTimeMillis()
+        else -> product.stockBaselineAt
+    }
+    val p = Product(product?.id ?: productId(name), name.trim(), currentStock, lead.toIntOrNull(), safety.toIntOrNull(),
+        product?.revision ?: 0, unit, baselineAt)
+    val valid = name.isNotBlank() && listOf(stock, lead, safety).all { it.isBlank() || it.toIntOrNull() != null } &&
+        (!useOpeningStock || (canChooseStockBasis && stock.isNotBlank() && openingResult?.isSuccess == true)) &&
+        runCatching { Inventory.validateProduct(p) }.isSuccess
     ModalBottomSheet(onDismissRequest = { if (!busy) close() }, containerColor = Color.White) {
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Label("Form Data Stok", 20, bold = true)
             Input("Nama produk", name, { name = it.take(120) }, enabled = product == null)
-            Input("Stok tersedia saat ini (pcs)", stock, { stock = it }, true, enabled = !busy, error = numberError(stock, 0, 1000000000, optional = true))
+            Label("Satuan produk", 12, Muted)
+            StockUnit.entries.chunked(3).forEach { row ->
+                Filters(row.map { it.label }, unit, ::selectUnit)
+            }
+            unitNotice?.let { Label(it, 12, Muted) }
+            if (canChooseStockBasis) {
+                Label("Stok yang ingin diisi", 12, Muted)
+                Filters(listOf("Stok saat ini", "Stok sebelum nota"),
+                    if (useOpeningStock) "Stok sebelum nota" else "Stok saat ini") {
+                    useOpeningStock = it == "Stok sebelum nota"
+                    stock = ""
+                    stockEdited = false
+                }
+                Label(when {
+                    !hasHistory -> "Belum ada nota produk ini. Kedua pilihan akan menghasilkan jumlah stok yang sama."
+                    useOpeningStock -> "Masukkan stok sebelum semua nota produk ini tersimpan. Penjualan lama dikurangi dan pembelian lama ditambahkan satu kali."
+                    else -> "Masukkan stok yang tersedia sekarang, setelah semua nota lama. Nota lama tidak dihitung ulang."
+                }, 12, Muted)
+            }
+            Input(if (useOpeningStock) "Stok sebelum nota ($unit)" else "Stok tersedia saat ini ($unit)",
+                stock, { stock = it; stockEdited = true }, true, enabled = !busy,
+                error = numberError(stock, 0, 1000000000, optional = !useOpeningStock))
+            if (useOpeningStock && stock.isNotBlank() && openingResult != null) {
+                val result = openingResult
+                if (result.isSuccess) Panel(color = Mint) {
+                    KeyValue("Stok saat ini setelah nota lama", "${result.getOrThrow()} $unit", DarkTeal)
+                }
+                else Label(result.exceptionOrNull()?.message ?: "Periksa stok awal.", 12, Danger)
+            }
             Input("Lama barang datang (hari)", lead, { lead = it }, true, enabled = !busy, error = numberError(lead, 0, 365, optional = true))
-            Input("Stok cadangan (pcs)", safety, { safety = it }, true, enabled = !busy, error = numberError(safety, 0, 1000000000, optional = true))
-            Label("Kosongkan data yang belum diketahui. Isi 0 jika nilainya memang nol. Stok tersedia adalah jumlah fisik saat ini.", 12, Muted)
+            Input("Stok cadangan ($unit)", safety, { safety = it }, true, enabled = !busy, error = numberError(safety, 0, 1000000000, optional = true))
+            Label("Kosongkan data yang belum diketahui. Isi 0 jika memang nol. Jumlah harus bilangan bulat; untuk pecahan kg atau liter gunakan g atau ml. Pcs, dus, dan kemasan lain perlu ukuran isi sebelum bisa dikonversi.", 12, Muted)
             Action("Simpan Data", valid && !busy) { save(p) }
         }
     }
@@ -206,13 +315,13 @@ import java.util.UUID
     var price by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(LocalDate.now()) }
     val id = rememberSaveable { UUID.randomUUID().toString() }
-    val item = ReceiptItem(product.name, qty.toIntOrNull() ?: 0, price.toLongOrNull() ?: -1, false)
+    val item = ReceiptItem(product.name, qty.toIntOrNull() ?: 0, price.toLongOrNull() ?: -1, false, product.unit)
     ModalBottomSheet(onDismissRequest = { if (!busy) close() }, containerColor = Color.White) {
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Label("Catat Pembelian", 20, bold = true); Label(product.name, 16, bold = true)
             Label("Catat hanya barang yang sudah diterima. Pembelian tidak dihitung sebagai penjualan.", 12, Muted)
-            Input("Jumlah diterima (pcs)", qty, { qty = it }, true, enabled = !busy, error = numberError(qty, 1, 1000000, optional = false))
-            Input("Harga beli per pcs (Rp)", price, { price = it }, true, enabled = !busy, error = numberError(price, 0, 1000000000, optional = false))
+            Input("Jumlah diterima (${product.unit})", qty, { qty = it }, true, enabled = !busy, error = numberError(qty, 1, 1000000, optional = false))
+            Input("Harga beli per ${product.unit} (Rp)", price, { price = it }, true, enabled = !busy, error = numberError(price, 0, 1000000000, optional = false))
             DateField(date) { date = it }
             Panel(color = Mint) { KeyValue("Total", if (item.valid) rupiah(item.subtotal) else "—") }
             Action("Simpan Pembelian", item.valid && !busy) { save(item.quantity, item.unitPrice, date, id) }

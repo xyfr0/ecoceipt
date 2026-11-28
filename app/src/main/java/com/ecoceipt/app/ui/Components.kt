@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -75,6 +76,40 @@ fun decimal(number: Double) = String.format(Locale.forLanguageTag("id-ID"), "%.2
                 label = { Label(label, 12, if (label == selected) Color.White else Muted, label == selected) },
                 shape = Round, border = null,
                 colors = FilterChipDefaults.filterChipColors(containerColor = LightGray, selectedContainerColor = Teal))
+        }
+    }
+}
+@Composable fun FilterButton(active: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(56.dp).background(Teal, Round), contentAlignment = Alignment.Center) {
+        IconButton(onClick = onClick, modifier = Modifier.fillMaxSize()) {
+            Icon(painterResource(R.drawable.ic_filter), "Buka filter", Modifier.size(24.dp), tint = Color.White)
+        }
+        if (active) Box(Modifier.size(8.dp).align(Alignment.TopEnd).background(Color.White, CircleShape))
+    }
+}
+@Composable fun FilterSearchField(value: String, onChange: (String) -> Unit, placeholder: String,
+    active: Boolean, onFilter: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { SearchField(value, onChange, placeholder) }
+        FilterButton(active, onFilter)
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun FilterSheet(onDismiss: () -> Unit, onReset: () -> Unit, onApply: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Label("Filter", 18, bold = true)
+                Link("Reset", onReset, Muted)
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+            Action("Tampilkan hasil", onClick = onApply)
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

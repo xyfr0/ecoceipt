@@ -5,15 +5,19 @@ service cloud.firestore {
     match /users/{uid}/products/{productId} {
       allow read: if owner(uid);
       allow create, update: if owner(uid)
-        && request.resource.data.keys().hasOnly(['id', 'name', 'stock', 'leadTimeDays', 'safetyStock', 'revision'])
+        && request.resource.data.keys().hasOnly(['id', 'name', 'stock', 'leadTimeDays', 'safetyStock', 'revision', 'unit', 'stockBaselineAt'])
+        && request.resource.data.keys().hasAll(['id', 'name', 'stock', 'leadTimeDays', 'safetyStock', 'revision'])
         && request.resource.data.id == productId
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+        && request.resource.data.get('unit', 'pcs') in ['pcs', 'kg', 'g', 'liter', 'ml', 'lembar', 'pack', 'dus', 'botol']
+        && (request.resource.data.get('stockBaselineAt', null) == null ||
+            (request.resource.data.get('stockBaselineAt', null) is int && request.resource.data.get('stockBaselineAt', null) >= 0))
         && (request.resource.data.stock == null || (request.resource.data.stock is int && request.resource.data.stock >= 0 && request.resource.data.stock <= 1000000000))
         && (request.resource.data.leadTimeDays == null || (request.resource.data.leadTimeDays is int && request.resource.data.leadTimeDays >= 0 && request.resource.data.leadTimeDays <= 365))
         && (request.resource.data.safetyStock == null || (request.resource.data.safetyStock is int && request.resource.data.safetyStock >= 0 && request.resource.data.safetyStock <= 1000000000))
         && request.resource.data.revision is int && request.resource.data.revision > 0;
-      allow delete: if false;
+      allow delete: if owner(uid);
     }
     match /users/{uid}/receipts/{receiptId} {
       allow read: if owner(uid);
@@ -26,7 +30,7 @@ service cloud.firestore {
         && request.resource.data.createdAt is int
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 100;
-      allow update, delete: if false;
+      allow delete: if owner(uid);
     }
   }
 }

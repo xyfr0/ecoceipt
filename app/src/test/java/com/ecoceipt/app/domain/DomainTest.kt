@@ -60,6 +60,19 @@ class DomainTest {
         assertFalse(r.needsRestock)
         assertEquals(0L, r.suggestedPurchase)
     }
+    @Test fun recommendationFiltersKeepNearAndSufficientSeparate() {
+        val restock = StockRecommender.calculate(rice.copy(stock = 4), listOf(receipt(21)), today)
+        val near = StockRecommender.calculate(rice.copy(stock = 21), listOf(receipt(21)), today)
+        val sufficient = StockRecommender.calculate(rice.copy(stock = 100), listOf(receipt(21)), today)
+        val unavailable = StockRecommender.calculate(rice, emptyList(), today)
+        assertEquals(listOf(true, false, false, false), listOf(restock, near, sufficient, unavailable)
+            .map(RecommendationFilter.RESTOCK::matches))
+        assertEquals(listOf(false, true, false, false), listOf(restock, near, sufficient, unavailable)
+            .map(RecommendationFilter.NEAR::matches))
+        assertEquals(listOf(false, false, true, false), listOf(restock, near, sufficient, unavailable)
+            .map(RecommendationFilter.SUFFICIENT::matches))
+        assertTrue(RecommendationFilter.ALL.matches(unavailable))
+    }
     @Test fun fractionalThresholdIsRoundedUp() {
         assertEquals(7L, StockRecommender.calculate(rice, listOf(receipt(1)), today).reorderPoint)
     }
@@ -70,10 +83,91 @@ class DomainTest {
     @Test fun stockIncreasesOnlyOnPurchase() {
         assertEquals(9, Inventory.apply(receipt(5, type = ReceiptType.PURCHASE), listOf(rice)).single().stock)
     }
+    @Test fun productUnitsDoNotMixWhenUpdatingStock() {
+        val flour = Product(productId("Tepung"), "Tepung", 8, 2, 1, unit = "kg")
+        val sale = Receipt("kg-sale", today, items = listOf(ReceiptItem("Tepung", 2, 20000, false, "kg")))
+        assertEquals(6, Inventory.apply(sale, listOf(flour)).single().stock)
+        assertEquals("kg", Inventory.apply(sale, listOf(flour)).single().unit)
+        val incorrect = sale.copy(items = listOf(ReceiptItem("Tepung", 2, 20000, false, "pcs")))
+        assertThrows(IllegalArgumentException::class.java) { Inventory.apply(incorrect, listOf(flour)) }
+    }
+    @Test fun kilogramsAndLitersConvertAutomaticallyWhenWhole() {
+        val riceKg = Product(productId("Beras"), "Beras", 4, 2, 1, unit = "kg")
+        val sale = Receipt("sale-grams", today, items = listOf(ReceiptItem("Beras", 1_000, 10, false, "g")))
+        val after = Inventory.apply(sale, listOf(riceKg)).single()
+        assertEquals(3, after.stock)
+        assertEquals("kg", after.unit)
+        assertEquals(4, Inventory.revert(sale, listOf(after)).single().stock)
+        assertEquals(1.0 / 7, StockRecommender.calculate(riceKg, listOf(sale), today).averageDailySales, 0.00001)
+
+        val milk = Product(productId("Susu"), "Susu", 3, 2, 1, unit = "liter")
+        val purchase = Receipt("buy-ml", today, ReceiptType.PURCHASE,
+            listOf(ReceiptItem("Susu", 2_000, 20, false, "ml")))
+        assertEquals(5, Inventory.apply(purchase, listOf(milk)).single().stock)
+    }
+    @Test fun fractionalKilogramsSwitchInventoryToGramsWithoutRounding() {
+        val riceKg = Product(productId("Beras"), "Beras", 2, 2, 1, unit = "kg")
+        val sale = Receipt("half-kg", today, items = listOf(ReceiptItem("Beras", 500, 20, false, "g")))
+        val after = Inventory.apply(sale, listOf(riceKg)).single()
+        assertEquals("g", after.unit)
+        assertEquals(1_500, after.stock)
+        assertEquals(1_000, after.safetyStock)
+        assertEquals(500.0 / 7, StockRecommender.calculate(after, listOf(sale), today).averageDailySales, 0.00001)
+        assertEquals(2_000, Inventory.revert(sale, listOf(after)).single().stock)
+    }
+    @Test fun unrelatedUnitsNeedAnExplicitPackageSize() {
+        assertNull(StockUnit.convert(1, "pcs", "kg"))
+        assertNull(StockUnit.convert(1, "dus", "pcs"))
+        assertNull(StockUnit.convert(500, "g", "kg"))
+        assertEquals(2_000L, StockUnit.convert(2, "liter", "ml"))
+    }
+    @Test fun firstReceiptCreatesProductUsingItsUnit() {
+        val purchase = Receipt("sheet-purchase", today, ReceiptType.PURCHASE,
+            listOf(ReceiptItem("Cover A3", 3, 8000, false, "lembar")))
+        val result = Inventory.apply(purchase, emptyList()).single()
+        assertEquals("lembar", result.unit)
+        assertNull(result.stock)
+    }
+    @Test fun recommendationDoesNotCombineDifferentUnits() {
+        val flour = Product(productId("Tepung"), "Tepung", 8, 2, 1, unit = "kg")
+        val oldSale = Receipt("old-unit", today, items = listOf(ReceiptItem("Tepung", 4, 10000, false, "pcs")))
+        val suggestion = StockRecommender.calculate(flour, listOf(oldSale), today)
+        assertTrue(suggestion.unitMismatch)
+        assertNull(suggestion.reorderPoint)
+        assertEquals("Satuan nota berbeda", suggestion.status)
+    }
+    @Test fun salesAnalysisDoesNotAverageDifferentUnits() {
+        val records = listOf(
+            receipt(3),
+            Receipt("kg-sale", today, items = listOf(ReceiptItem("Tepung", 2, 20000, false, "kg")))
+        )
+        val result = SalesAnalysis.calculate(records, Period.TODAY, today)
+        assertNull(result.quantityUnit)
+        assertNull(result.quantityChange)
+        assertEquals(setOf("pcs", "kg"), result.bestSellers.map { it.unit }.toSet())
+    }
     @Test fun unknownOpeningStockStaysUnknown() {
         val p = Inventory.apply(receipt(2), emptyList()).single()
         assertNull(p.stock)
         assertFalse(p.complete)
+    }
+    @Test fun openingStockAccountsForSavedSalesAndPurchasesOnce() {
+        val earlier = receipt(3, daysAgo = 2)
+        val purchase = receipt(5, daysAgo = 1, type = ReceiptType.PURCHASE)
+        assertEquals(12, Inventory.stockAfterHistory(10, rice.id, "pcs", listOf(purchase, earlier)))
+        assertEquals(10, Inventory.stockAfterHistory(10, rice.id, "pcs", emptyList()))
+        assertEquals(10, Inventory.revert(purchase,
+            Inventory.apply(purchase, listOf(rice.copy(stock = 10)))).single().stock)
+        val grams = Receipt("gram-sale", today, items = listOf(ReceiptItem(rice.name, 1_000, 10, false, "g")))
+        assertEquals(9, Inventory.stockAfterHistory(10, rice.id, "kg", listOf(grams)))
+    }
+    @Test fun openingStockRejectsNegativeBalanceAndMismatchedUnits() {
+        assertThrows(IllegalArgumentException::class.java) {
+            Inventory.stockAfterHistory(2, rice.id, "pcs", listOf(receipt(3)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Inventory.stockAfterHistory(10, rice.id, "kg", listOf(receipt(3)))
+        }
     }
     @Test fun insufficientStockRejectsWholeTransactionWithoutMutatingInput() {
         val initial = listOf(rice)
@@ -134,6 +228,16 @@ class DomainTest {
         val afterPurchase = Inventory.apply(purchase, listOf(rice))
         assertEquals(9, afterPurchase.single().stock)
         assertEquals(4, Inventory.revert(purchase, afterPurchase).single().stock)
+    }
+    @Test fun deletingHistoricalReceiptDoesNotChangeLaterPhysicalStockCount() {
+        val beforeCount = receipt(3).copy(createdAt = 100L)
+        val afterCount = receipt(2).copy(createdAt = 300L)
+        val current = rice.copy(stock = 7, stockBaselineAt = 200L)
+        assertEquals(7, Inventory.revert(beforeCount, listOf(current)).single().stock)
+        assertEquals(9, Inventory.revert(afterCount, listOf(current)).single().stock)
+        assertEquals(10, Inventory.revert(beforeCount, listOf(current.copy(stockBaselineAt = null))).single().stock)
+        val oldPurchase = receipt(5, type = ReceiptType.PURCHASE).copy(createdAt = 100L)
+        assertEquals(7, Inventory.revert(oldPurchase, listOf(current)).single().stock)
     }
     @Test fun revertPurchaseRejectsNegativeStock() {
         assertThrows(IllegalArgumentException::class.java) {
