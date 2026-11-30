@@ -1,6 +1,6 @@
 # Ecoceipt — Kelompok 9 PAPB
  
-Implementasi Android Kotlin + Jetpack Compose berdasarkan dokumen rancangan **Kelompok 9 - TIF A** (PDF), terutama Bab II bagian 2.4. Referensi ide: [Ecoceipt di Devpost](https://devpost.com/software/ecoceipt). Referensi UI: [Figma kelompok](https://www.figma.com/design/C5VDJqCqyTIE0QLUmkivXz/PROJECT-AKHIR-PRAKTIKUM?node-id=0-1).
+Referensi ide: [Ecoceipt di Devpost](https://devpost.com/software/ecoceipt). Referensi UI: [Figma kelompok](https://www.figma.com/design/C5VDJqCqyTIE0QLUmkivXz/PROJECT-AKHIR-PRAKTIKUM?node-id=0-1).
  
 ## Status pengerjaan
  
